@@ -1703,7 +1703,8 @@ if (request.method === 'POST' && messagesMatch) {
       senderKind: body.senderKind,
       content: body.content,
       interaction: body.interaction === 'notebook_peek' ? 'invalid' : body.interaction ?? null,
-      mediaTimeMs: Number(body.mediaTimeMs) || 0
+      mediaTimeMs: Number(body.mediaTimeMs) || 0,
+      nonce: body.nonce || null
     });
     roomEvents.publish('messages', messagesMatch[1]);
     sendJson(response, 201, { message });
