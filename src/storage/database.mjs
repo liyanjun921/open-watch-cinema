@@ -169,6 +169,8 @@ export function openDatabase(databasePath) {
   ensureColumn(db, 'media', 'compatibility_error', 'text');
   ensureColumn(db, 'media', 'processed_at', 'text');
   ensureColumn(db, 'watch_messages', 'sender_identity', 'text');
+  ensureColumn(db, 'watch_messages', 'nonce', 'text');
+  db.exec('create unique index if not exists watch_messages_nonce on watch_messages(session_id, nonce) where nonce is not null');
 
   db.prepare(`
     update media
@@ -470,7 +472,8 @@ export function addSessionMessage(db, sessionId, {
   senderIdentity = null,
   content,
   interaction = null,
-  mediaTimeMs
+  mediaTimeMs,
+  nonce = null
 }) {
   const session = getSession(db, sessionId);
   if (!session) throw new Error('Room not found.');
@@ -487,6 +490,21 @@ export function addSessionMessage(db, sessionId, {
   if (!cleanContent) throw new Error('Message content is required.');
 
   const actorId = cleanKind === 'user' ? 'viewer' : cleanKind === 'ai' ? cleanIdentity : null;
+  if (nonce !== null && !/^[a-f0-9-]{36}$/.test(nonce)) throw new Error('Invalid message nonce.');
+  const normalizedMediaTime = Math.max(0, Math.round(Number(mediaTimeMs) || 0));
+  if (nonce !== null) {
+    const previous = db.prepare(`select id, sender_name as senderName, sender_kind as senderKind,
+      sender_identity as senderIdentity, content, interaction, media_time_ms as mediaTimeMs
+      from watch_messages where session_id = ? and nonce = ?`).get(sessionId, nonce);
+    if (previous) {
+      if (previous.senderName !== (actorId ? '' : cleanName) || previous.senderKind !== cleanKind
+          || previous.senderIdentity !== actorId || previous.content !== cleanContent
+          || previous.interaction !== interaction || previous.mediaTimeMs !== normalizedMediaTime) {
+        throw new Error('Nonce belongs to another message.');
+      }
+      return db.prepare(messageProjection + ' where m.id = ?').get(previous.id);
+    }
+  }
   // A first visit can post with the fallback label before the viewer has chosen a name.
   const fallbackViewer = cleanKind === 'user' && ['', 'user', 'Viewer'].includes(cleanName);
   if (actorId && !fallbackViewer) {
@@ -495,8 +513,8 @@ export function addSessionMessage(db, sessionId, {
   const now = new Date().toISOString();
   const result = db.prepare(`
     insert into watch_messages (
-      session_id, media_id, sender_name, sender_kind, sender_identity, content, interaction, media_time_ms, created_at
-    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      session_id, media_id, sender_name, sender_kind, sender_identity, content, interaction, media_time_ms, created_at, nonce
+    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     sessionId,
     session.mediaId,
@@ -505,8 +523,9 @@ export function addSessionMessage(db, sessionId, {
     actorId,
     cleanContent,
     interaction,
-    Math.max(0, Math.round(mediaTimeMs)),
-    now
+    normalizedMediaTime,
+    now,
+    nonce
   );
 
   return db.prepare(messageProjection + ' where m.id = ?').get(result.lastInsertRowid);
